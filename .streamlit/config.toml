@@ -1,0 +1,11 @@
+# Tema — lokal ve Streamlit Cloud aynı görünsün (bu dosya repoda; secrets.toml değil).
+[theme]
+base = "light"
+primaryColor = "#1d64d8"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f3f5f8"
+textColor = "#1f2937"
+font = "sans serif"
+
+[client]
+toolbarMode = "minimal"
