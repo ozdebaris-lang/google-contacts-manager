@@ -288,28 +288,23 @@ def _rebuild_phones(orig: list, new_mobile: str, new_second: str) -> list:
 
 
 def _rebuild_emails(orig: list, new_primary: str, new_second: str) -> list:
-    """emails[0] ve emails[1] slotlarını günceller, geri kalanı korur."""
+    """emails[0] ve emails[1] slotlarını günceller, geri kalanı (3., 4. …) korur.
+
+    Her slot orijinal konumuna göre değerlendirilir; böylece 1. e-posta silinip
+    2. korunduğunda 2. e-posta kopyalanmaz.
+    """
     emails = [dict(e) for e in orig]
-
-    if new_primary:
-        if emails:
-            emails[0]["value"] = new_primary
+    result = []
+    for idx, val in enumerate((new_primary, new_second)):
+        if not val:
+            continue  # slot boşaltıldı → çıkar
+        if idx < len(emails):
+            e = dict(emails[idx])  # type/label gibi alanları koru
+            e["value"] = val
         else:
-            emails.append({"value": new_primary})
-    else:
-        if emails:
-            emails.pop(0)
-
-    if new_second:
-        if len(emails) > 1:
-            emails[1]["value"] = new_second
-        else:
-            emails.append({"value": new_second})
-    else:
-        if len(emails) > 1:
-            emails.pop(1)
-
-    return emails
+            e = {"value": val}
+        result.append(e)
+    return result + emails[2:]
 
 
 # ─── Update ──────────────────────────────────────────────────────────────────
@@ -503,15 +498,23 @@ def delete_contacts(service, resource_names: list[str]):
 
 # ─── Backup ──────────────────────────────────────────────────────────────────
 
-def backup_csv(df: pd.DataFrame) -> str:
-    """Saves a timestamped CSV backup. Returns the file path."""
-    backup_dir = "backups"
-    os.makedirs(backup_dir, exist_ok=True)
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    path = os.path.join(backup_dir, f"backup_{ts}.csv")
+def backup_csv(df: pd.DataFrame, write_to_disk: bool = True) -> tuple[str | None, bytes]:
+    """CSV yedeği üretir. (dosya_yolu | None, csv_bytes) döndürür.
+
+    write_to_disk=False (Streamlit Cloud): disk geçici olduğundan dosyaya yazılmaz;
+    çağıran taraf bytes'ı indirme butonu olarak sunar.
+    """
     export = df.drop(columns=["_resource_name", "_etag"], errors="ignore")
-    export.to_csv(path, index=False, encoding="utf-8-sig")
-    return path
+    data = export.to_csv(index=False).encode("utf-8-sig")
+    path = None
+    if write_to_disk:
+        backup_dir = "backups"
+        os.makedirs(backup_dir, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = os.path.join(backup_dir, f"backup_{ts}.csv")
+        with open(path, "wb") as fh:
+            fh.write(data)
+    return path, data
 
 
 # ─── Smart Filters ───────────────────────────────────────────────────────────

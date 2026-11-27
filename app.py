@@ -12,6 +12,8 @@ from datetime import datetime
 
 import pandas as pd
 import streamlit as st
+from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
 from st_aggrid import AgGrid, GridOptionsBuilder, GridUpdateMode, DataReturnMode, JsCode
 
 import auth
@@ -49,6 +51,7 @@ def init_state():
         "visible_cols": ["Ad", "Soyad", "Cep Telefonu", "E-posta", "Etiketler"],
         "detail_shown_for": None,  # en son dialog açılan rn — aynı satır için tekrar açılmaz
         "_clear_sel": False,  # İşlem sonrası seçimleri sıfırla
+        "last_backup": None,  # {"name", "data", "count"} — son silme işleminin CSV yedeği
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -65,10 +68,17 @@ def handle_auth_page():
     )
     st.markdown("<br>", unsafe_allow_html=True)
 
-    cloud = auth.has_cloud_token()
+    cloud_token = auth.has_cloud_token()
     has_creds = os.path.exists("credentials.json")
 
-    if not cloud and not has_creds:
+    if auth.IS_CLOUD and not cloud_token:
+        st.error(
+            "**Web ortamında token tanımlı değil.**\n\n"
+            "Streamlit Cloud → App settings → Secrets içine `REFRESH_TOKEN`, "
+            "`CLIENT_ID`, `CLIENT_SECRET` ekle."
+        )
+        return
+    if not auth.IS_CLOUD and not cloud_token and not has_creds:
         st.error(
             "**credentials.json bulunamadı.**\n\n"
             "GCP Console'dan bir OAuth Desktop App credential oluşturup "
@@ -79,8 +89,12 @@ def handle_auth_page():
     c1, c2, c3 = st.columns([1, 1, 1])
     with c2:
         if st.button("🔑 Google ile Giriş Yap", type="primary", use_container_width=True):
-            with st.spinner("Bağlanıyor…"):
-                creds = auth.get_credentials()
+            try:
+                with st.spinner("Bağlanıyor…"):
+                    creds = auth.get_credentials()
+            except auth.AuthExpiredError as e:
+                st.error(str(e))
+                return
             if creds:
                 st.session_state.service = contacts_api.build_service(creds)
                 st.session_state.authenticated = True
@@ -112,6 +126,25 @@ def load_data(show_spinner: bool = True):
 class _noop_ctx:
     def __enter__(self): return self
     def __exit__(self, *_): pass
+
+
+def safe_load_data(show_spinner: bool = True) -> bool:
+    """load_data'yı çağırır; oturum/API hatalarında traceback yerine anlaşılır mesaj gösterir."""
+    try:
+        load_data(show_spinner)
+        return True
+    except (RefreshError, auth.AuthExpiredError):
+        st.error(auth.EXPIRED_MSG)
+        # Bir sonraki denemede giriş ekranına dönülsün
+        st.session_state.authenticated = False
+        st.session_state.service = None
+        if st.button("🔑 Giriş ekranına dön"):
+            st.rerun()
+    except HttpError as e:
+        st.error(f"Google API hatası ({e.resp.status}): {e.reason}")
+    except Exception as e:  # ağ kopması vb.
+        st.error(f"Kişiler yüklenemedi: {e}")
+    return False
 
 
 # ─── Kişi Detay Dialog ────────────────────────────────────────────────────────
@@ -540,11 +573,19 @@ def render_sidebar():
             file_name=f"contacts_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
             mime="text/csv", use_container_width=True,
         )
+        # Son silme işleminin yedeği — web'de disk geçici olduğu için tek güvenli kopya bu
+        lb = st.session_state.get("last_backup")
+        if lb:
+            st.download_button(
+                f"🧾 Silinen {lb['count']} kişinin yedeği", data=lb["data"],
+                file_name=lb["name"], mime="text/csv", use_container_width=True,
+                key="last_backup_dl",
+            )
         col_r, col_l = st.columns(2)
         with col_r:
             if st.button("🔄 Yenile", use_container_width=True):
-                load_data()
-                st.rerun()
+                if safe_load_data():
+                    st.rerun()
         with col_l:
             if st.button("🚪 Çıkış", use_container_width=True):
                 auth.revoke()
@@ -813,6 +854,12 @@ def _s(val) -> str:
     return str(val or "").strip()
 
 
+def _search_norm(s: str) -> str:
+    """Arama için küçük harf. 'İ'.lower() Python'da 'i̇' (noktalı) ürettiği için
+    önce 'İ'→'i' yapılır; böylece 'istanbul' araması 'İstanbul'u bulur."""
+    return s.replace("İ", "i").lower()
+
+
 def _sync_pending_edits(edited_df: pd.DataFrame):
     """VALUE_CHANGED rerun'ında çağrılır.
     edited_df ile df_original arasındaki farkları pending_edits'e yazar.
@@ -931,7 +978,19 @@ def _render_action_bar(selected_rows: list):
         with btn_yes:
             if st.button("🗑️ Onayla", key="confirm_delete", type="primary", use_container_width=True):
                 try:
-                    contacts_api.backup_csv(st.session_state.df)
+                    # Lokalde tüm rehberin yedeği backups/ klasörüne yazılır (web'de disk geçici).
+                    if not auth.IS_CLOUD:
+                        contacts_api.backup_csv(st.session_state.df, write_to_disk=True)
+                    # Her iki ortamda: silinecek kişilerin yedeği sidebar'dan indirilebilir.
+                    df_all = st.session_state.df
+                    _, deleted_bytes = contacts_api.backup_csv(
+                        df_all[df_all["_resource_name"].isin(confirm_rns)], write_to_disk=False
+                    )
+                    st.session_state.last_backup = {
+                        "name": f"silinenler_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+                        "data": deleted_bytes,
+                        "count": len(confirm_rns),
+                    }
                     with st.spinner("Siliniyor..."):
                         contacts_api.delete_contacts(service, confirm_rns)
                     st.session_state.df = st.session_state.df[
@@ -1121,11 +1180,8 @@ def main():
 
     # First load
     if st.session_state.df is None:
-        load_data()
-
-    if st.session_state.df is None:
-        st.error("Kişiler yüklenemedi.")
-        return
+        if not safe_load_data():
+            return
 
     # ── CSS: kompakt sidebar + geniş içerik ─────────────────────────────────
     st.markdown("""
@@ -1228,13 +1284,15 @@ header[data-testid="stHeader"] { display: none !important; }
 }
 
 /* ─── Sil butonu tehlike stili ─── */
-[data-testid="column"]:has(.danger-anchor) .stButton > button {
+[data-testid="column"]:has(.danger-anchor) .stButton > button,
+[data-testid="stColumn"]:has(.danger-anchor) .stButton > button {
     background-color: #fff1f1 !important;
     color: #dc2626 !important;
     border: 1px solid #fca5a5 !important;
     font-weight: 600 !important;
 }
-[data-testid="column"]:has(.danger-anchor) .stButton > button:hover {
+[data-testid="column"]:has(.danger-anchor) .stButton > button:hover,
+[data-testid="stColumn"]:has(.danger-anchor) .stButton > button:hover {
     background-color: #dc2626 !important;
     color: #ffffff !important;
     border-color: #dc2626 !important;
@@ -1383,13 +1441,13 @@ section[data-testid="stSidebar"] [data-testid="stMultiSelect"] span[data-baseweb
         st.session_state.df, st.session_state.active_filter
     )
 
-    query = st.session_state.search_query.strip().lower()
-    if query:
-        mask = df_view.apply(
-            lambda row: row.drop(labels=["_resource_name", "_etag"], errors="ignore")
-            .astype(str).str.lower().str.contains(query).any(),
-            axis=1,
-        )
+    query = _search_norm(st.session_state.search_query.strip())
+    if query and not df_view.empty:
+        # Sadece görünen veri kolonlarında ara (gizli JSON kolonları "mobile" vb. ile
+        # sahte eşleşme üretiyordu). regex=False: "+90", "(", "." gibi karakterler güvenli.
+        search_cols = [c for c in DISPLAY_COLS if c in df_view.columns]
+        haystack = df_view[search_cols].astype(str).agg("\x1f".join, axis=1).map(_search_norm)
+        mask = haystack.str.contains(query, regex=False)
         df_view = df_view[mask].reset_index(drop=True)
 
     filter_label = st.session_state.active_filter
