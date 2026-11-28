@@ -9,3 +9,7 @@ font = "sans serif"
 
 [client]
 toolbarMode = "minimal"
+
+[server]
+# static/ klasörü /app/static/ altından servis edilir (yer imi ikonları için).
+enableStaticServing = true

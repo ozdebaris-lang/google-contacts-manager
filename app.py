@@ -24,9 +24,39 @@ import contacts_api
 
 st.set_page_config(
     page_title="Kişiler",
-    page_icon=":material/contacts:",
+    page_icon="static/icon-192.png",
     layout="wide",
     initial_sidebar_state="collapsed",
+)
+
+# Yer imi / ana ekran ikonu: Streamlit <head>'e apple-touch-icon koymuyor;
+# üst sayfaya (Streamlit Cloud'da dış çerçeve dahil) ikon linklerini ekle.
+import streamlit.components.v1 as _components
+_components.html(
+    """<script>
+    (function () {
+      var base = window.parent.location.origin + window.parent.location.pathname.replace(/\\/?(~\\/\\+\\/?)?$/, "");
+      var links = [
+        ["icon", "image/png", "32x32", "/app/static/favicon-32.png"],
+        ["icon", "image/png", "192x192", "/app/static/icon-192.png"],
+        ["apple-touch-icon", "image/png", "180x180", "/app/static/apple-touch-icon.png"]
+      ];
+      [window.parent, window.top].forEach(function (w) {
+        try {
+          var d = w.document;
+          if (d.getElementById("kisiler-icons")) return;
+          var marker = d.createElement("meta"); marker.id = "kisiler-icons"; d.head.appendChild(marker);
+          var t = d.createElement("meta"); t.name = "apple-mobile-web-app-title"; t.content = "Kişiler"; d.head.appendChild(t);
+          links.forEach(function (l) {
+            var e = d.createElement("link");
+            e.rel = l[0]; e.type = l[1]; e.sizes = l[2]; e.href = base + l[3];
+            d.head.appendChild(e);
+          });
+        } catch (err) { /* farklı origin: atla */ }
+      });
+    })();
+    </script>""",
+    height=0,
 )
 
 # ─── Session state ────────────────────────────────────────────────────────────
